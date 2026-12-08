@@ -868,7 +868,7 @@ class UploadHandler:
             # inode is accepted only when the whole index signature stays
             # stable through the read; otherwise retry so the cache cannot pair
             # stale data with a fresh replacement signature.
-            index_changed_during_read = False
+            index_changed_during_read = False   
             for candidate in existing_candidates:
                 try:
                     with open(candidate, "r", encoding="utf-8") as f:
