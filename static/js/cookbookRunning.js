@@ -4,7 +4,7 @@
 // stop/restart, diagnosis, auto-fix, background monitor
 // ============================================
 
-import uiModule from './ui.js';
+import uiModule from './ui.js?v=20260916largetoolscroll1';
 import { _diagnose, _showDiagnosis, _clearDiagnosis } from './cookbook-diagnosis.js';
 import { registerMenuDismiss } from './escMenuStack.js';
 import { computeProgressSignal } from './cookbookProgressSignal.js';
@@ -14,9 +14,13 @@ import { topPortalZ } from './toolWindowZOrder.js';
 // Human-friendly badge label for a task's internal status. Avoids surfacing
 // the word "error" in the sidebar — a server the user stopped or one that
 // quit cleanly reads as "stopped", not "error".
+function _isFinishedDownload(status, type) {
+  return type === 'download' && (status === 'done' || status === 'completed');
+}
+
 function _statusLabel(status, type) {
   if (status === 'running' && type === 'download') return 'downloading';
-  if (status === 'done' && type === 'download') return 'finished';
+  if (_isFinishedDownload(status, type)) return 'finished';
   if (status === 'error') return 'stopped';
   return status || '';
 }
@@ -123,7 +127,7 @@ function _downloadOutputLooksActive(task) {
   // An active shard line: filename + a colon + a percentage that isn't 100%.
   // We catch any in-flight shard or "Downloading 'X' to ..." line (no %).
   return /model-\d+-of-\d+\.[a-z]+:\s+(?!100%)\d+%/i.test(out)
-      || /Downloading\s+'[^']+'\s+to\s+'[^']*\.incomplete'/i.test(out);
+    || /Downloading\s+'[^']+'\s+to\s+'[^']*\.incomplete'/i.test(out);
 }
 
 function _canClearTask(task) {
@@ -217,7 +221,7 @@ async function _openDownloadForGgufTask(task) {
     try {
       const hwfit = await import('./cookbook-hwfit.js');
       if (typeof hwfit._hwfitFetch === 'function') hwfit._hwfitFetch(true);
-    } catch {}
+    } catch { }
   }, 80);
 }
 
@@ -338,6 +342,7 @@ let _sshPrefix;
 let _getPlatform;
 let _isWindows;
 let _buildEnvPrefix;
+let _psQuote;
 let _loadPresets;
 let _savePresets;
 let _copyText;
@@ -382,7 +387,7 @@ function _serverHeaderStyle(color) {
   const c = color.toLowerCase();
   const accent = (c === '#ffffff' || c === '#f8fafc') ? '#cbd5e1'
     : (c === '#111827' || c === '#000000') ? '#64748b'
-    : color;
+      : color;
   return ` style="--cookbook-server-color:${esc(color)};--cookbook-server-accent:${esc(accent)};"`;
 }
 
@@ -528,17 +533,17 @@ function _nextAvailablePort() {
 
 async function _removeEndpointByUrl(baseUrl) {
   try {
-    const res = await fetch('/api/model-endpoints', { credentials: 'same-origin' });
+    const res = await _fetchWithTimeout('/api/model-endpoints', { credentials: 'same-origin' });
     if (!res.ok) return;
     const endpoints = await res.json();
     const hostPort = baseUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
     const ep = endpoints.find(e => e.base_url === baseUrl)
-            || endpoints.find(e => e.base_url.includes(hostPort));
+      || endpoints.find(e => e.base_url.includes(hostPort));
     if (ep) {
-      await fetch(`/api/model-endpoints/${ep.id}`, { method: 'DELETE', credentials: 'same-origin' });
+      await _fetchWithTimeout(`/api/model-endpoints/${ep.id}`, { method: 'DELETE', credentials: 'same-origin' });
       _refreshModelsAfterEndpointChange();
     }
-  } catch {}
+  } catch { }
 }
 
 function _refreshModelsAfterEndpointChange() {
@@ -695,7 +700,7 @@ async function _startQueuedDownload(task) {
     }
   }
   try {
-    const res = await fetch('/api/model/download', {
+    const res = await _fetchWithTimeout('/api/model/download', {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(task.payload),
@@ -975,7 +980,7 @@ function _refreshDepsAfterInstall(task) {
   if (!task || task.type !== 'download' || !task.payload?._dep) return;
   try {
     _refreshDependencies?.({ host: task.remoteHost || '', port: task.sshPort || '', venv: task.payload?.env_path || '' });
-  } catch {}
+  } catch { }
 }
 
 export function _removeTask(sessionId) {
@@ -1189,6 +1194,32 @@ function _startWaveSync() {
 
 function _registerWaveEl(el) { _waveEls.add(el); _startWaveSync(); }
 
+// Running cards are rebuilt when status changes, server groups change, or a
+// task is cleared. Dispose card-owned work before removing those DOM nodes so
+// re-renders cannot leave orphaned uptime timers, tmux streams, or wave nodes
+// running in the background.
+function _disposeTaskCard(el) {
+  if (!el) return;
+  if (el._abort) {
+    try { el._abort.abort(); } catch { }
+    el._abort = null;
+  }
+  if (el._uptimeInterval) {
+    clearInterval(el._uptimeInterval);
+    el._uptimeInterval = null;
+  }
+  if (el._longPressTimer) {
+    clearTimeout(el._longPressTimer);
+    el._longPressTimer = null;
+  }
+  const wave = el.querySelector?.('.cookbook-task-wave');
+  if (wave) _waveEls.delete(wave);
+  if (!_waveEls.size && _waveTimer) {
+    clearInterval(_waveTimer);
+    _waveTimer = null;
+  }
+}
+
 // ── Notifications ──
 
 function _showCookbookNotif(isError = false) {
@@ -1342,17 +1373,17 @@ function _syncToServer() {
         serveState: null,
         serveFavorites: [],
       };
-      try { state.serveState = JSON.parse(localStorage.getItem(SERVE_STATE_KEY)); } catch {}
+      try { state.serveState = JSON.parse(localStorage.getItem(SERVE_STATE_KEY)); } catch { }
       try {
         const favorites = JSON.parse(localStorage.getItem(SERVE_FAVORITES_KEY) || '[]');
         state.serveFavorites = Array.isArray(favorites) ? favorites.filter(Boolean).map(String) : [];
-      } catch {}
-      await fetch('/api/cookbook/state', {
+      } catch { }
+      await _fetchWithTimeout('/api/cookbook/state', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(_stripStateSecrets(state)),
-      });
-    } catch {}
+      }, 15000);
+    } catch { }
   }, 400);
 }
 
@@ -1385,9 +1416,11 @@ function _normalizeState(state) {
   return state;
 }
 
-export async function _syncFromServer() {
+let _syncFromServerInFlight = null;
+
+async function _syncFromServerImpl() {
   try {
-    const res = await fetch('/api/cookbook/state', { credentials: 'same-origin' });
+    const res = await _fetchWithTimeout('/api/cookbook/state', { credentials: 'same-origin' }, 15000);
     if (!res.ok) return false;
     const state = _normalizeState(await res.json());
     if (!state || !state.env) return false;
@@ -1449,6 +1482,20 @@ export async function _syncFromServer() {
   } catch { return false; }
 }
 
+// Boot, modal-open, focus, and visibility refreshes can converge on the same
+// state endpoint. Share the active request so two callers cannot race with
+// different snapshots or trigger duplicate state-sync renders.
+export function _syncFromServer() {
+  if (_syncFromServerInFlight) return _syncFromServerInFlight;
+  const pending = _syncFromServerImpl();
+  const clearPending = () => {
+    if (_syncFromServerInFlight === pending) _syncFromServerInFlight = null;
+  };
+  pending.then(clearPending, clearPending);
+  _syncFromServerInFlight = pending;
+  return pending;
+}
+
 // ── Retry download ──
 
 // Bounded auto-retry counter for downloads, keyed by model — network blips on
@@ -1463,12 +1510,12 @@ async function _retryTask(el, task) {
   const badge = el?.querySelector('.cookbook-task-status');
   if (badge) { badge.textContent = 'restarting...'; badge.className = 'cookbook-task-status'; }
   try {
-    await fetch('/api/shell/exec', {
+    await _fetchWithTimeout('/api/shell/exec', {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ command: _tmuxGracefulKill(task) }),
     });
-  } catch {}
+  } catch { }
   if (task.payload) {
     if (task.type === 'serve' && task.payload._cmd) {
       _removeTask(task.sessionId);
@@ -1491,7 +1538,7 @@ async function _retryDownload(name, payload, replaceSessionId = '') {
     // the plain, reliable downloader for this and any further attempt (it resumes
     // from the cached .incomplete files, so no progress is lost).
     const _payload = { ...(payload || {}), disable_hf_transfer: true };
-    const res = await fetch('/api/model/download', {
+    const res = await _fetchWithTimeout('/api/model/download', {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(_payload),
@@ -1565,12 +1612,12 @@ export async function _serveAutoFix(panel, envVar) {
 
   const killCmd = _tmuxCmd(task, `kill-session -t ${taskId}`);
   try {
-    await fetch('/api/shell/exec', {
+    await _fetchWithTimeout('/api/shell/exec', {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ command: killCmd }),
     });
-  } catch {}
+  } catch { }
 
   _animateOutThenRemove(taskEl, taskId);
 
@@ -1628,12 +1675,12 @@ export async function _serveAutoRetryReplace(panel, flag, value) {
   if (!_guardServeRetry(panel, taskEl)) return;
 
   try {
-    await fetch('/api/shell/exec', {
+    await _fetchWithTimeout('/api/shell/exec', {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ command: _tmuxCmd(task, `kill-session -t ${taskId}`) }),
     });
-  } catch {}
+  } catch { }
 
   _animateOutThenRemove(taskEl, taskId);
 
@@ -1670,12 +1717,12 @@ export async function _serveAutoRetryRemove(panel, flag) {
   if (!_guardServeRetry(panel, taskEl)) return;
 
   try {
-    await fetch('/api/shell/exec', {
+    await _fetchWithTimeout('/api/shell/exec', {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ command: _tmuxCmd(task, `kill-session -t ${taskId}`) }),
     });
-  } catch {}
+  } catch { }
 
   _animateOutThenRemove(taskEl, taskId);
 
@@ -1703,12 +1750,12 @@ export async function _serveAutoRetry(panel, flag) {
   if (!_guardServeRetry(panel, taskEl)) return;
 
   try {
-    await fetch('/api/shell/exec', {
+    await _fetchWithTimeout('/api/shell/exec', {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ command: _tmuxCmd(task, `kill-session -t ${taskId}`) }),
     });
-  } catch {}
+  } catch { }
 
   _animateOutThenRemove(taskEl, taskId);
 
@@ -1772,13 +1819,13 @@ function _promptEditServeCmd(currentCmd) {
 function _parseServeCmdToFields(cmd) {
   if (!cmd) return null;
   const ex = (re) => { const m = cmd.match(re); return m ? m[1] : ''; };
-    const fields = {
-      backend: cmd.includes('llama_cpp') || cmd.includes('llama-server') ? 'llamacpp'
+  const fields = {
+    backend: cmd.includes('llama_cpp') || cmd.includes('llama-server') ? 'llamacpp'
       : cmd.includes('mlx_image_server') ? 'mlx_image'
-      : cmd.includes('mlx_lm.server') ? 'mlx'
-      : cmd.includes('diffusion_server') ? 'diffusers'
-      : cmd.includes('sglang') ? 'sglang'
-      : cmd.includes('ollama') ? 'ollama' : 'vllm',
+        : cmd.includes('mlx_lm.server') ? 'mlx'
+          : cmd.includes('diffusion_server') ? 'diffusers'
+            : cmd.includes('sglang') ? 'sglang'
+              : cmd.includes('ollama') ? 'ollama' : 'vllm',
     port: ex(/--port\s+(\d+)/) || '8000',
     tp: ex(/--tensor-parallel-size\s+(\d+)/) || '1',
     ctx: ex(/--max-model-len\s+(\d+)/) || ex(/--context-length\s+(\d+)/) || ex(/--max-tokens\s+(\d+)/) || ex(/--n_ctx\s+(\d+)/) || ex(/-c\s+(\d+)/) || '8192',
@@ -1885,7 +1932,7 @@ async function _confirmGpuPreflight(reqBody, shortName, repo, cmd) {
   if (reqBody.remote_host) params.set('host', reqBody.remote_host);
   if (reqBody.ssh_port) params.set('ssh_port', reqBody.ssh_port);
   try {
-    const res = await fetch(`/api/cookbook/gpus${params.toString() ? `?${params.toString()}` : ''}`, {
+    const res = await _fetchWithTimeout(`/api/cookbook/gpus${params.toString() ? `?${params.toString()}` : ''}`, {
       method: 'GET',
       credentials: 'same-origin',
     });
@@ -1926,14 +1973,14 @@ export async function _launchServeTask(shortName, repo, cmd, fields, hostOverrid
     try {
       const _old = _loadTasks().find(t => t.sessionId === _replaceTaskId);
       if (_old && _old.type === 'serve') {
-        await fetch('/api/shell/exec', {
+        await _fetchWithTimeout('/api/shell/exec', {
           method: 'POST', credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ command: _tmuxGracefulKill(_old) }),
         });
         _removeTask(_old.sessionId);
       }
-    } catch {}
+    } catch { }
   }
   // Replace any serve already targeting this same host:port — you can't run two
   // servers on one port, so re-serving (or retrying) should stop & remove the
@@ -1948,17 +1995,17 @@ export async function _launchServeTask(shortName, repo, cmd, fields, hostOverrid
         const _tm = _t.payload._cmd.match(/--port[=\s]+(\d+)/) || _t.payload._cmd.match(/(?:^|\s)-p[=\s]+(\d+)/);
         if ((_tm ? _tm[1] : '') === _newPort && (_t.remoteHost || '') === _host) {
           try {
-            await fetch('/api/shell/exec', {
+            await _fetchWithTimeout('/api/shell/exec', {
               method: 'POST', credentials: 'same-origin',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ command: _tmuxGracefulKill(_t) }),
             });
-          } catch {}
+          } catch { }
           _removeTask(_t.sessionId);
         }
       }
     }
-  } catch {}
+  } catch { }
   // Capture the env + GPU pin used for THIS launch BEFORE building the request.
   // The serve panel sets _envState.env/envPath/gpus, calls us, then restores them
   // synchronously — and our payload is built after an `await`, so reading
@@ -1971,7 +2018,7 @@ export async function _launchServeTask(shortName, repo, cmd, fields, hostOverrid
   let envPrefix = '';
   if (_isWindows()) {
     if (_envState.env === 'venv' && _envState.envPath) {
-      envPrefix = '& ' + (_envState.envPath.endsWith('\\Scripts\\Activate.ps1') ? _envState.envPath : _envState.envPath + '\\Scripts\\Activate.ps1');
+      envPrefix = '& ' + _psQuote(_envState.envPath.endsWith('\\Scripts\\Activate.ps1') ? _envState.envPath : _envState.envPath + '\\Scripts\\Activate.ps1');
     } else if (_envState.env === 'conda' && _envState.envPath) {
       envPrefix = 'conda activate ' + _envState.envPath;
     }
@@ -2001,7 +2048,7 @@ export async function _launchServeTask(shortName, repo, cmd, fields, hostOverrid
       uiModule.showToast('Launch cancelled — GPU is already in use');
       return;
     }
-    const res = await fetch('/api/model/serve', {
+    const res = await _fetchWithTimeout('/api/model/serve', {
       method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(reqBody),
@@ -2027,7 +2074,7 @@ export async function _launchServeTask(shortName, repo, cmd, fields, hostOverrid
     // Auto-register may have enabled an existing (offline) endpoint for this
     // host:port. Refresh the picker so the row is no longer dimmed, and the
     // user doesn't see "offline" on a serve they just started.
-    try { _refreshModelsAfterEndpointChange(); } catch (_) {}
+    try { _refreshModelsAfterEndpointChange(); } catch (_) { }
   } catch (e) {
     uiModule.showToast('Failed: ' + e.message);
   }
@@ -2043,7 +2090,7 @@ export function _renderRunningTab() {
   try {
     const _activeTasks = _loadPrunedTasks().filter(t => t.status === 'running' || t.status === 'queued' || t.status === 'error');
     if (!_activeTasks.length) _clearCookbookNotif();
-  } catch {}
+  } catch { }
 
   const body = document.querySelector('#cookbook-modal .cookbook-body');
   if (!body) return;
@@ -2079,6 +2126,11 @@ export function _renderRunningTab() {
   body.querySelectorAll('.cookbook-section-body').forEach(sb => {
     if (sb.style.display === 'none' && sb.id) _collapsedSectionIds.add(sb.id);
   });
+
+  // The section bodies below are rebuilt on every render. Stop all work owned
+  // by their existing cards before removing them; otherwise each refresh adds
+  // another uptime interval and reconnect loop for the same task.
+  body.querySelectorAll('.cookbook-task').forEach(_disposeTaskCard);
 
   const tasks = _loadTasks();
   const hasContent = tasks.length > 0;
@@ -2259,8 +2311,7 @@ export function _renderRunningTab() {
       toRemove.forEach(t => {
         const el = document.querySelector(`.cookbook-task[data-task-id="${t.sessionId}"]`);
         if (el) {
-          if (el._abort) el._abort.abort();
-          if (el._uptimeInterval) clearInterval(el._uptimeInterval);
+          _disposeTaskCard(el);
           el.style.transition = 'opacity 0.35s ease, transform 0.35s ease';
           el.style.opacity = '0';
           el.style.transform = 'translateX(-10px)';
@@ -2268,7 +2319,13 @@ export function _renderRunningTab() {
       });
       // After the animation, remove the cards and tidy up the now-empty section.
       setTimeout(() => {
-        toRemove.forEach(t => document.querySelector(`.cookbook-task[data-task-id="${t.sessionId}"]`)?.remove());
+        toRemove.forEach(t => {
+          const el = document.querySelector(`.cookbook-task[data-task-id="${t.sessionId}"]`);
+          if (el) {
+            _disposeTaskCard(el);
+            el.remove();
+          }
+        });
         // If this server's section is now empty (only finished tasks lived here),
         // remove the whole section so its header/title doesn't linger.
         const _sk = (host || 'local').replace(/[^a-zA-Z0-9-]/g, '_');
@@ -2329,14 +2386,13 @@ export function _renderRunningTab() {
     const task = tasks.find(t => t.sessionId === id);
     if (task) {
       el.dataset.status = task.status;
-      const isDone = task.status === 'done';
       // Type chip doubles as the "finished" badge once a task completes — both
       // download and serve show the same green FINISHED chip.
       const typeChip = el.querySelector('.cookbook-task-type');
       if (typeChip) {
         // Only DOWNLOAD tasks flip to "finished" when done — serve tasks keep
         // saying "serve" because the model is still running on that port.
-        const isDoneDl = isDone && task.type === 'download';
+        const isDoneDl = _isFinishedDownload(task.status, task.type);
         typeChip.textContent = isDoneDl ? 'finished' : task.type;
         typeChip.classList.toggle('cookbook-task-type-done', isDoneDl);
       }
@@ -2378,7 +2434,7 @@ export function _renderRunningTab() {
       }
     }
     if (!task) {
-      if (el._uptimeInterval) { clearInterval(el._uptimeInterval); el._uptimeInterval = null; }
+      _disposeTaskCard(el);
       el.remove();
     }
   });
@@ -2399,7 +2455,7 @@ export function _renderRunningTab() {
     const logoName = task.type === 'download' ? (task.payload?.repo_id || task.name) : task.name;
     el.innerHTML = `
       <div class="cookbook-task-header">
-        <span class="cookbook-task-type${(task.status === 'done' && task.type === 'download') ? ' cookbook-task-type-done' : ''}" data-type="${esc(task.type)}">${esc((task.status === 'done' && task.type === 'download') ? 'finished' : task.type)}</span>
+        <span class="cookbook-task-type${_isFinishedDownload(task.status, task.type) ? ' cookbook-task-type-done' : ''}" data-type="${esc(task.type)}">${esc(_isFinishedDownload(task.status, task.type) ? 'finished' : task.type)}</span>
         <span class="cookbook-task-name">${modelLogo(logoName)}${esc(displayName)}</span>
         <span class="cookbook-task-indicator"><span class="cookbook-task-wave" style="display:${task.status === 'running' ? '' : 'none'}"></span>${_canLaunchDownloadedTask(task) ? '<button type="button" class="cookbook-task-serve-btn" title="Open in Launch"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg><span>Launch</span></button>' : ''}<span class="cookbook-task-check" title="Clear" style="display:${_canClearTask(task) ? '' : 'none'}"><svg class="cookbook-task-check-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#50fa7b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg><svg class="cookbook-task-clear-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg><span class="cookbook-task-done-label">${esc(_clearPillLabel(task))}</span><span class="cookbook-task-clear-label">clear</span></span></span>
         <button type="button" class="cookbook-task-start-now" title="Start this queued download now" style="display:${(task.type === 'download' && task.status === 'queued') ? '' : 'none'}"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="8 5 19 12 8 19 8 5"/></svg><span>start now</span></button>
@@ -2429,8 +2485,8 @@ export function _renderRunningTab() {
         const m = Math.floor((secs % 3600) / 60);
         const s = secs % 60;
         const _timer = h > 0
-          ? `${_prefix}: ${h}h ${String(m).padStart(2,'0')}m`
-          : `${_prefix}: ${m}m ${String(s).padStart(2,'0')}s`;
+          ? `${_prefix}: ${h}h ${String(m).padStart(2, '0')}m`
+          : `${_prefix}: ${m}m ${String(s).padStart(2, '0')}s`;
         // ETA — only for downloads, only when we have a meaningful overall %.
         // Reads the badge text (which already shows the true overall % we
         // compute in the live-polling block) and back-derives a remaining-time
@@ -2448,8 +2504,8 @@ export function _renderRunningTab() {
             const _em = Math.floor((_remain % 3600) / 60);
             const _es = _remain % 60;
             _eta = _eh > 0
-              ? ` · ETA ${_eh}h ${String(_em).padStart(2,'0')}m`
-              : (_em > 0 ? ` · ETA ${_em}m ${String(_es).padStart(2,'0')}s` : ` · ETA ${_es}s`);
+              ? ` · ETA ${_eh}h ${String(_em).padStart(2, '0')}m`
+              : (_em > 0 ? ` · ETA ${_em}m ${String(_es).padStart(2, '0')}s` : ` · ETA ${_es}s`);
           }
         }
         _uptimeEl.textContent = _timer + _eta;
@@ -2520,12 +2576,12 @@ export function _renderRunningTab() {
         // Otherwise: real clear. Kill the tmux session as belt-and-suspenders,
         // then animate out + remove the row.
         try {
-          fetch('/api/shell/exec', {
+          _fetchWithTimeout('/api/shell/exec', {
             method: 'POST', credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ command: _tmuxCmd(task, `kill-session -t ${task.sessionId}`) }),
-          }).catch(() => {});
-        } catch {}
+          }).catch(() => { });
+        } catch { }
         _animateOutThenRemove(el, task.sessionId);
       });
     }
@@ -2555,7 +2611,7 @@ export function _renderRunningTab() {
         _collapsedTaskIds.add(task.sessionId);
         _expandedTaskIds.delete(task.sessionId);
         if (el._abort) {
-          try { el._abort.abort(); } catch {}
+          try { el._abort.abort(); } catch { }
           el._abort = null;
         }
       }
@@ -2567,20 +2623,21 @@ export function _renderRunningTab() {
     if (menuBtn) {
       // Long-press detection on the card: ~500ms hold without scroll movement
       // re-uses the menu button's click path (so we don't duplicate logic).
-      let _lpTimer = null;
       let _lpStartY = 0;
       let _lpCanceled = false;
       const _lpStart = (e) => {
         _lpCanceled = false;
         _lpStartY = (e.touches?.[0]?.clientY) ?? 0;
-        _lpTimer = setTimeout(() => {
+        if (el._longPressTimer) clearTimeout(el._longPressTimer);
+        el._longPressTimer = setTimeout(() => {
+          el._longPressTimer = null;
           if (_lpCanceled) return;
           _lpCanceled = true;  // suppress the subsequent click-through
-          try { menuBtn.click(); } catch {}
+          try { menuBtn.click(); } catch { }
         }, 500);
       };
       const _lpCancel = () => {
-        if (_lpTimer) { clearTimeout(_lpTimer); _lpTimer = null; }
+        if (el._longPressTimer) { clearTimeout(el._longPressTimer); el._longPressTimer = null; }
       };
       const _lpMove = (e) => {
         const y = (e.touches?.[0]?.clientY) ?? 0;
@@ -2617,10 +2674,12 @@ export function _renderRunningTab() {
         // Queued download: let the user jump the queue and start it immediately
         // (downloads otherwise run one-at-a-time per server).
         if (task.type === 'download' && task.status === 'queued') {
-          items.push({ group: 'run', label: 'Start now', action: 'start-now', custom: () => {
-            _startQueuedDownload(task);
-            _renderRunningTab();
-          }});
+          items.push({
+            group: 'run', label: 'Start now', action: 'start-now', custom: () => {
+              _startQueuedDownload(task);
+              _renderRunningTab();
+            }
+          });
         }
         if (task.status !== 'running' && task.status !== 'queued') {
           items.push({ group: 'run', label: 'Reconnect tmux', action: 'reconnect' });
@@ -2635,61 +2694,65 @@ export function _renderRunningTab() {
           items.push({ group: 'edit', label: 'Edit & relaunch', action: 'edit-panel', tooltip: 'Open the Serve config panel pre-filled with this task — pick a different backend, change GPUs, edit env vars or the raw cmd, then Launch.', custom: () => _openEdit() });
         }
         if (task.type === 'serve' && task.payload?._cmd) {
-          items.push({ group: 'edit', label: 'Save serve', action: 'save', custom: () => {
-            if (!_saveTaskAsPreset(task)) { uiModule.showToast('Already saved'); return; }
-            uiModule.showToast('Saved to presets');
-            _renderRunningTab();
-          }});
+          items.push({
+            group: 'edit', label: 'Save serve', action: 'save', custom: () => {
+              if (!_saveTaskAsPreset(task)) { uiModule.showToast('Already saved'); return; }
+              uiModule.showToast('Saved to presets');
+              _renderRunningTab();
+            }
+          });
         }
         // ── Endpoint section ────────────────────────────────────────
         // Manual endpoint registration — fallback for when auto-add fails
         // (e.g. probe timeout on a remote that's slow). Forces adding this
         // serve to the model-endpoints list regardless of prior flag state.
         if (task.type === 'serve' && task.payload?._cmd) {
-          items.push({ group: 'endpoint', label: 'Register endpoint', action: 'register-endpoint', custom: async () => {
-            const host = _connectHostFromRemote(task.remoteHost);
-            const portMatch = task.payload?._cmd?.match(/--port\s+(\d+)/);
-            const port = portMatch ? portMatch[1] : '8000';
-            const baseUrl = `http://${host}:${port}/v1`;
-            try {
-              // Check existing first — offer to overwrite if present
-              const eps = await (await fetch('/api/model-endpoints', { credentials: 'same-origin' })).json();
-              const existing = eps.find(e => e.base_url === baseUrl);
-              if (existing) {
-                uiModule.showToast(`Already registered as "${existing.name}"`);
-                task._endpointAdded = true;
-                _updateTask(task.sessionId, { _endpointAdded: true });
-                _refreshModelsAfterEndpointChange();
-                // If it's still offline (registered before the server finished
-                // loading), keep probing until it answers instead of leaving it
-                // stuck offline until a manual delete/re-add.
-                if (existing.id && !(existing.models || []).length) _probeEndpointUntilOnline(existing.id, host, port);
-                return;
+          items.push({
+            group: 'endpoint', label: 'Register endpoint', action: 'register-endpoint', custom: async () => {
+              const host = _connectHostFromRemote(task.remoteHost);
+              const portMatch = task.payload?._cmd?.match(/--port\s+(\d+)/);
+              const port = portMatch ? portMatch[1] : '8000';
+              const baseUrl = `http://${host}:${port}/v1`;
+              try {
+                // Check existing first — offer to overwrite if present
+                const eps = await (await _fetchWithTimeout('/api/model-endpoints', { credentials: 'same-origin' })).json();
+                const existing = eps.find(e => e.base_url === baseUrl);
+                if (existing) {
+                  uiModule.showToast(`Already registered as "${existing.name}"`);
+                  task._endpointAdded = true;
+                  _updateTask(task.sessionId, { _endpointAdded: true });
+                  _refreshModelsAfterEndpointChange();
+                  // If it's still offline (registered before the server finished
+                  // loading), keep probing until it answers instead of leaving it
+                  // stuck offline until a manual delete/re-add.
+                  if (existing.id && !(existing.models || []).length) _probeEndpointUntilOnline(existing.id, host, port);
+                  return;
+                }
+                const fd = new FormData();
+                fd.append('base_url', baseUrl);
+                fd.append('name', task.name);
+                fd.append('skip_probe', 'true');
+                _appendCookbookEndpointScope(fd, task.remoteHost || '');
+                if (_isImageServeTask(task)) fd.append('model_type', 'image');
+                const res = await _fetchWithTimeout('/api/model-endpoints', { method: 'POST', credentials: 'same-origin', body: fd });
+                if (res.ok) {
+                  task._endpointAdded = true;
+                  _updateTask(task.sessionId, { _endpointAdded: true });
+                  uiModule.showToast(`Endpoint registered: ${host}:${port}`);
+                  _refreshModelsAfterEndpointChange();
+                  // Added with skip_probe → probe until the (possibly still
+                  // warming) server answers, so it flips online on its own.
+                  const _ep = await res.json().catch(() => ({}));
+                  if (_ep && _ep.id) _probeEndpointUntilOnline(_ep.id, host, port);
+                } else {
+                  const body = await res.text().catch(() => '');
+                  uiModule.showError(`Register failed: ${res.status} ${body.slice(0, 140)}`);
+                }
+              } catch (e) {
+                uiModule.showError(`Register failed: ${e.message || e}`);
               }
-              const fd = new FormData();
-              fd.append('base_url', baseUrl);
-              fd.append('name', task.name);
-              fd.append('skip_probe', 'true');
-              _appendCookbookEndpointScope(fd, task.remoteHost || '');
-              if (_isImageServeTask(task)) fd.append('model_type', 'image');
-              const res = await fetch('/api/model-endpoints', { method: 'POST', credentials: 'same-origin', body: fd });
-              if (res.ok) {
-                task._endpointAdded = true;
-                _updateTask(task.sessionId, { _endpointAdded: true });
-                uiModule.showToast(`Endpoint registered: ${host}:${port}`);
-                _refreshModelsAfterEndpointChange();
-                // Added with skip_probe → probe until the (possibly still
-                // warming) server answers, so it flips online on its own.
-                const _ep = await res.json().catch(() => ({}));
-                if (_ep && _ep.id) _probeEndpointUntilOnline(_ep.id, host, port);
-              } else {
-                const body = await res.text().catch(() => '');
-                uiModule.showError(`Register failed: ${res.status} ${body.slice(0, 140)}`);
-              }
-            } catch (e) {
-              uiModule.showError(`Register failed: ${e.message || e}`);
             }
-          }});
+          });
         }
         // ── Copy section ────────────────────────────────────────────
         if (_isWindows(task)) {
@@ -2698,34 +2761,42 @@ export function _renderRunningTab() {
           const logCmd = host
             ? `ssh ${_sshPrefix(_getPort(task))}${host} "powershell -Command \\"Get-Content '${sd}\\${task.sessionId}.log' -Wait\\""`
             : `powershell -Command "Get-Content (Join-Path $env:TEMP 'odysseus-tmux\\${task.sessionId}.log') -Wait"`;
-          items.push({ group: 'copy', label: 'Copy log cmd', action: 'copy-tmux', custom: () => {
-            _copyText(logCmd);
-          }});
+          items.push({
+            group: 'copy', label: 'Copy log cmd', action: 'copy-tmux', custom: () => {
+              _copyText(logCmd);
+            }
+          });
         } else {
           // Just the tmux command itself — no ssh wrapper.
           const tmuxAttach = `tmux attach -t ${task.sessionId}`;
-          items.push({ group: 'copy', label: 'Copy tmux', action: 'copy-tmux', custom: () => {
-            _copyText(tmuxAttach);
-          }});
+          items.push({
+            group: 'copy', label: 'Copy tmux', action: 'copy-tmux', custom: () => {
+              _copyText(tmuxAttach);
+            }
+          });
         }
         if (_shouldOfferCrashReport(task)) {
-          items.push({ group: 'copy', label: 'Copy crash report', action: 'copy-crash-report', custom: () => {
-            const out = (el.querySelector('.cookbook-output-pre')?.textContent || task.output || '');
-            _copyText(_buildCrashReport(task, out));
-            uiModule.showToast('Copied crash report');
-          }});
+          items.push({
+            group: 'copy', label: 'Copy crash report', action: 'copy-crash-report', custom: () => {
+              const out = (el.querySelector('.cookbook-output-pre')?.textContent || task.output || '');
+              _copyText(_buildCrashReport(task, out));
+              uiModule.showToast('Copied crash report');
+            }
+          });
         }
         // Copy the last 50 lines of the task's output/log.
-        items.push({ group: 'copy', label: 'Copy last 50 lines', action: 'copy-log', custom: () => {
-          const out = (el.querySelector('.cookbook-output-pre')?.textContent || task.output || '');
-          const last = out.split('\n').slice(-50).join('\n');
-          if (!last.trim()) {
-            uiModule.showToast('No log content available yet');
-            return;
+        items.push({
+          group: 'copy', label: 'Copy last 50 lines', action: 'copy-log', custom: () => {
+            const out = (el.querySelector('.cookbook-output-pre')?.textContent || task.output || '');
+            const last = out.split('\n').slice(-50).join('\n');
+            if (!last.trim()) {
+              uiModule.showToast('No log content available yet');
+              return;
+            }
+            _copyText(last);
+            uiModule.showToast('Copied last 50 lines');
           }
-          _copyText(last);
-          uiModule.showToast('Copied last 50 lines');
-        }});
+        });
         // Label matches behavior — the kill handler ALWAYS first kills
         // the live tmux session and (for serve tasks) deletes the
         // matching model-endpoint, THEN animates the task card out.
@@ -2742,7 +2813,7 @@ export function _renderRunningTab() {
           danger: true,
         });
         // Cancel = mobile-only dismiss item. Same pattern as the email kebab.
-        items.push({ group: 'danger', label: 'Cancel', action: 'cancel', mobileOnly: true, custom: () => {} });
+        items.push({ group: 'danger', label: 'Cancel', action: 'cancel', mobileOnly: true, custom: () => { } });
 
         const _MENU_ICONS = {
           'start-now': '<polygon points="6 4 20 12 6 20 6 4"/>',
@@ -2821,9 +2892,9 @@ export function _renderRunningTab() {
         // fixed position no longer matches the originating ⋮ button, so
         // it visually drifts. Matches the email kebab behaviour.
         const scrollClose = () => _cleanup();
-        let _unreg = () => {};
+        let _unreg = () => { };
         const _cleanup = () => {
-          _unreg(); _unreg = () => {};
+          _unreg(); _unreg = () => { };
           dropdown.remove();
           menuBtn.classList.remove('cookbook-menu-active');
           document.removeEventListener('click', closeHandler);
@@ -2884,21 +2955,21 @@ export function _renderRunningTab() {
       const ollamaUnload = _ollamaUnloadCommand(task, outputText);
       if (ollamaUnload) {
         try {
-          await fetch('/api/shell/exec', {
+          await _fetchWithTimeout('/api/shell/exec', {
             method: 'POST', credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ command: ollamaUnload }),
           });
-        } catch {}
+        } catch { }
       }
       // Gracefully stop (C-c, then kill the session) so it's fully down...
       try {
-        await fetch('/api/shell/exec', {
+        await _fetchWithTimeout('/api/shell/exec', {
           method: 'POST', credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ command: _tmuxGracefulKill(task) }),
         });
-      } catch {}
+      } catch { }
       // ...then smoothly fade/slide the card out and auto-remove it — no manual
       // ⋮ → Remove needed.
       _animateOutThenRemove(el, task.sessionId);
@@ -2915,7 +2986,7 @@ export function _renderRunningTab() {
       const ollamaUnload = _ollamaUnloadCommand(task, outputText);
       if (ollamaUnload) {
         try {
-          await fetch('/api/shell/exec', {
+          await _fetchWithTimeout('/api/shell/exec', {
             method: 'POST', credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ command: ollamaUnload }),
@@ -2924,7 +2995,7 @@ export function _renderRunningTab() {
       }
       let killOk = true;
       try {
-        const r = await fetch('/api/shell/exec', {
+        const r = await _fetchWithTimeout('/api/shell/exec', {
           method: 'POST', credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ command: _tmuxGracefulKill(task) }),
@@ -2935,7 +3006,7 @@ export function _renderRunningTab() {
           // there was nothing to kill. Verify the session is actually gone.
           if (task.sessionId && isLive) {
             try {
-              const probe = await fetch('/api/shell/exec', {
+              const probe = await _fetchWithTimeout('/api/shell/exec', {
                 method: 'POST', credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ command: _tmuxCmd(task, `has-session -t ${task.sessionId}`) }),
@@ -2952,7 +3023,7 @@ export function _renderRunningTab() {
         }
       } catch (_) { killOk = false; }
       if (!killOk) {
-        try { uiModule.showToast('Kill failed — session may still be running. Check `tmux ls` on the server.', 'error'); } catch (_) {}
+        try { uiModule.showToast('Kill failed — session may still be running. Check `tmux ls` on the server.', 'error'); } catch (_) { }
         return;  // leave the row so the user can retry
       }
       if (task.type === 'serve' && task.payload) {
@@ -2960,12 +3031,12 @@ export function _renderRunningTab() {
         _removeEndpointByUrl(endpointUrl);
         const modelName = task.payload.model || task.name || '';
         if (modelName) {
-          fetch('/api/model-endpoints', { credentials: 'same-origin' })
+          _fetchWithTimeout('/api/model-endpoints', { credentials: 'same-origin' })
             .then(r => r.json())
             .then(eps => {
               const ep = eps.find(e => e.name === modelName || e.base_url === endpointUrl);
-              if (ep) fetch(`/api/model-endpoints/${ep.id}`, { method: 'DELETE', credentials: 'same-origin' }).then(() => _refreshModelsAfterEndpointChange());
-            }).catch(() => {});
+              if (ep) _fetchWithTimeout(`/api/model-endpoints/${ep.id}`, { method: 'DELETE', credentials: 'same-origin' }).then(() => _refreshModelsAfterEndpointChange());
+            }).catch(() => { });
         }
       }
       _animateOutThenRemove(el, task.sessionId);
@@ -3054,7 +3125,7 @@ async function _reconnectTask(el, task) {
       break;
     }
     try {
-      const res = await fetch('/api/shell/exec', {
+      const res = await _fetchWithTimeout('/api/shell/exec', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ command: _tmuxCmd(task, `capture-pane -t ${task.sessionId} -p -S -500`), timeout: 15 }),
@@ -3068,7 +3139,7 @@ async function _reconnectTask(el, task) {
           continue;
         }
         try {
-          const verify = await fetch('/api/shell/exec', {
+          const verify = await _fetchWithTimeout('/api/shell/exec', {
             method: 'POST', credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ command: _tmuxCmd(task, `has-session -t ${task.sessionId}`) }),
@@ -3154,13 +3225,13 @@ async function _reconnectTask(el, task) {
                 message: _serveTaskLooksAwqOnLocalBackend(task, lastOutput)
                   ? 'AWQ/GPTQ/FP8 cannot be served through llama.cpp/Ollama unified-memory mode.'
                   : /Native llama-server not found|building llama-server|llama\.cpp/i.test(lastOutput)
-                  ? 'llama.cpp build stopped before the server became reachable.'
-                  : 'Serve stopped before the model became reachable.',
+                    ? 'llama.cpp build stopped before the server became reachable.'
+                    : 'Serve stopped before the model became reachable.',
                 suggestion: _serveTaskLooksAwqOnLocalBackend(task, lastOutput)
                   ? 'Suggested action: use vLLM/SGLang on a compatible CUDA/ROCm GPU server, or download a GGUF version for llama.cpp/Ollama/unified-memory serving.'
                   : /Native llama-server not found|building llama-server|llama\.cpp/i.test(lastOutput)
-                  ? 'Suggested action: copy the troubleshooting bundle, then edit serve settings. For the quickest local/CPU path, use Ollama or a prebuilt llama-server; source builds can take several minutes and fail if build dependencies are incomplete.'
-                  : 'Suggested action: copy the troubleshooting bundle, then edit serve settings or relaunch with a CPU/backend fallback.',
+                    ? 'Suggested action: copy the troubleshooting bundle, then edit serve settings. For the quickest local/CPU path, use Ollama or a prebuilt llama-server; source builds can take several minutes and fail if build dependencies are incomplete.'
+                    : 'Suggested action: copy the troubleshooting bundle, then edit serve settings or relaunch with a CPU/backend fallback.',
                 fixes: [{ label: 'Edit serve', action: (panel) => _openServeEditForTask(task) }],
               };
               _showDiagnosis(el, diag, lastOutput);
@@ -3193,38 +3264,42 @@ async function _reconnectTask(el, task) {
                 message: isDisk
                   ? 'Download stopped because this server ran out of disk space.'
                   : isNetwork
-                  ? 'Download stopped after the HuggingFace connection was interrupted.'
-                  : nearDone
-                  ? 'Download stopped near the end before the final completion marker was captured.'
-                  : 'Download stopped before HuggingFace reported completion.',
+                    ? 'Download stopped after the HuggingFace connection was interrupted.'
+                    : nearDone
+                      ? 'Download stopped near the end before the final completion marker was captured.'
+                      : 'Download stopped before HuggingFace reported completion.',
                 suggestion: isDisk
                   ? 'Suggested action: free disk space, then retry the download. HuggingFace resumes incomplete files when possible.'
                   : nearDone
-                  ? 'Suggested action: hit Reconnect first — the download may have finished after the output buffer rolled over. Retry only if reconnect cannot recover.'
-                  : 'Suggested action: hit Reconnect to re-attach to the tmux session. If that fails, retry — HuggingFace resumes incomplete files when possible.',
+                    ? 'Suggested action: hit Reconnect first — the download may have finished after the output buffer rolled over. Retry only if reconnect cannot recover.'
+                    : 'Suggested action: hit Reconnect to re-attach to the tmux session. If that fails, retry — HuggingFace resumes incomplete files when possible.',
                 fixes: isDisk
                   ? [
-                      { label: 'Retry download', action: () => _retryTask(el, task) },
-                      { label: 'Copy last 50 lines', action: () => {
+                    { label: 'Retry download', action: () => _retryTask(el, task) },
+                    {
+                      label: 'Copy last 50 lines', action: () => {
                         const last = String(lastOutput || '').split('\n').slice(-50).join('\n');
                         _copyText(last || 'No download log available.');
-                      } },
-                    ]
+                      }
+                    },
+                  ]
                   : [
-                      _reconnectFix,
-                      { label: 'Retry download', action: () => _retryTask(el, task) },
-                      { label: 'Copy last 50 lines', action: () => {
+                    _reconnectFix,
+                    { label: 'Retry download', action: () => _retryTask(el, task) },
+                    {
+                      label: 'Copy last 50 lines', action: () => {
                         const last = String(lastOutput || '').split('\n').slice(-50).join('\n');
                         _copyText(last || 'No download log available.');
-                      } },
-                    ],
+                      }
+                    },
+                  ],
               };
               _showDiagnosis(el, diag, lastOutput);
               // Auto-probe: if the tmux session is still alive (download
               // genuinely still in progress), _selfHealStaleTasks flips the
               // task back to running and the diagnosis disappears without
               // the user needing to click Reconnect.
-              if (nearDone) setTimeout(() => { _selfHealStaleTasks().catch(() => {}); }, 1200);
+              if (nearDone) setTimeout(() => { _selfHealStaleTasks().catch(() => { }); }, 1200);
             }
             _showCookbookNotif(true);
           } else {
@@ -3267,7 +3342,7 @@ async function _reconnectTask(el, task) {
                   if (!fresh) return;
                   let stillAlive = false;
                   try {
-                    const probe = await fetch('/api/shell/exec', {
+                    const probe = await _fetchWithTimeout('/api/shell/exec', {
                       method: 'POST', credentials: 'same-origin',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ command: _tmuxCmd(task, `has-session -t ${task.sessionId}`), timeout: 5 }),
@@ -3385,12 +3460,12 @@ async function _reconnectTask(el, task) {
               badge.className = 'cookbook-task-status cookbook-task-error';
               _showCookbookNotif(true);
               try {
-                await fetch('/api/shell/exec', {
+                await _fetchWithTimeout('/api/shell/exec', {
                   method: 'POST', credentials: 'same-origin',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ command: _tmuxCmd(task, `kill-session -t ${task.sessionId}`) }),
                 });
-              } catch {}
+              } catch { }
               try {
                 // Reuse original payload so the full repo_id (e.g. "Qwen/Qwen3.5-...")
                 // is preserved — rebuilding from task.repo/task.name drops the org prefix.
@@ -3403,7 +3478,7 @@ async function _reconnectTask(el, task) {
                 // Don't overwrite env_prefix — task.payload already has the correct
                 // "source <path>" form. The bare envPath would miss the `source` and
                 // the venv never activates (so hf CLI falls off PATH).
-                const res = await fetch('/api/model/download', {
+                const res = await _fetchWithTimeout('/api/model/download', {
                   method: 'POST', credentials: 'same-origin',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify(dlPayload),
@@ -3418,7 +3493,7 @@ async function _reconnectTask(el, task) {
                   badge.className = 'cookbook-task-status cookbook-task-running';
                   continue;
                 }
-              } catch {}
+              } catch { }
               badge.textContent = 'stale — restart failed';
               badge.className = 'cookbook-task-status cookbook-task-error';
               _showCookbookNotif(true);
@@ -3500,12 +3575,12 @@ async function _reconnectTask(el, task) {
                 uiModule.showToast(`Download interrupted — retrying (${_dlN + 1}/${_DL_MAX_AUTO_RETRY}), resumes where it stopped…`, 6000);
                 const _p = task.payload, _nm = task.name;
                 try {
-                  await fetch('/api/shell/exec', {
+                  await _fetchWithTimeout('/api/shell/exec', {
                     method: 'POST', credentials: 'same-origin',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ command: _tmuxCmd(task, `kill-session -t ${task.sessionId}`) }),
                   });
-                } catch {}
+                } catch { }
                 _removeTask(task.sessionId);
                 setTimeout(() => { _retryDownload(_nm, _p); }, 8000);
                 break;
@@ -3542,11 +3617,11 @@ async function _reconnectTask(el, task) {
               const _sb2 = el.querySelector('.cookbook-task-serve-btn'); if (_sb2) _sb2.style.display = '';
               _showCookbookNotif();
               _refreshDepsAfterInstall(task);
-              fetch('/api/shell/exec', {
+              _fetchWithTimeout('/api/shell/exec', {
                 method: 'POST', credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ command: _tmuxCmd(task, `kill-session -t ${task.sessionId}`) }),
-              }).catch(() => {});
+              }).catch(() => { });
               _processQueue();
               break;
             }
@@ -3565,7 +3640,7 @@ async function _reconnectTask(el, task) {
               // server was coming up. Now that it's reachable, nudge the
               // picker to re-probe so the offline pill clears without the
               // user having to reopen Settings or refresh the page.
-              try { _refreshModelsAfterEndpointChange(); } catch (_) {}
+              try { _refreshModelsAfterEndpointChange(); } catch (_) { }
             }
             if (info.phase) {
               badge.textContent = info.phase;
@@ -3626,7 +3701,7 @@ async function _reconnectTask(el, task) {
             const endpoint = _endpointFromAdvertisedUrl(ollamaUrlMatch[1], host, '11434');
             if (endpoint) ({ host, port, baseUrl } = endpoint);
           }
-          fetch('/api/model-endpoints', { credentials: 'same-origin' })
+          _fetchWithTimeout('/api/model-endpoints', { credentials: 'same-origin' })
             .then(r => r.json())
             .then(async (eps) => {
               // Match only exact base_url — don't dedup by friendly name,
@@ -3659,7 +3734,7 @@ async function _reconnectTask(el, task) {
               _appendCookbookEndpointScope(fd, task.remoteHost || '');
               _appendPinnedServeModel(fd, task);
               if (_isDiffusion) fd.append('model_type', 'image');
-              return fetch('/api/model-endpoints', { method: 'POST', credentials: 'same-origin', body: fd });
+              return _fetchWithTimeout('/api/model-endpoints', { method: 'POST', credentials: 'same-origin', body: fd });
             })
             .then(async (res) => {
               if (res && res.ok) {
@@ -3768,7 +3843,7 @@ function _isCookbookVisible() {
     if (window.cookbookModule && typeof window.cookbookModule.isVisible === 'function') {
       return !!window.cookbookModule.isVisible();
     }
-  } catch (_) {}
+  } catch (_) { }
   const modal = document.getElementById('cookbook-modal');
   return !!modal && !modal.classList.contains('hidden');
 }
@@ -3808,6 +3883,16 @@ function _canBackgroundPoll() {
   return _claimBackgroundLeader();
 }
 
+// Remote status and endpoint probes can hang while a host is waking up or
+// unreachable. Bound each background request so one socket cannot hold the
+// monitor's in-flight lock forever.
+function _fetchWithTimeout(input, init = {}, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(input, { ...init, signal: controller.signal })
+    .finally(() => clearTimeout(timer));
+}
+
 // Reachability check for running serve tasks. The tmux pane can stay alive
 // while the model server inside it has crashed (so no "Process exited" line
 // ever appears) — leaving the card showing "running" forever. So we actively
@@ -3838,8 +3923,8 @@ async function _checkServeReachability() {
   let eps = [], probe = {};
   try {
     [eps, probe] = await Promise.all([
-      fetch('/api/model-endpoints', { credentials: 'same-origin' }).then(r => r.json()).catch(() => []),
-      fetch('/api/model-endpoints/probe-local', { credentials: 'same-origin' }).then(r => r.json()).catch(() => ({})),
+      _fetchWithTimeout('/api/model-endpoints', { credentials: 'same-origin' }).then(r => r.json()).catch(() => []),
+      _fetchWithTimeout('/api/model-endpoints/probe-local', { credentials: 'same-origin' }, 20000).then(r => r.json()).catch(() => ({})),
     ]);
     for (const task of serveTasks) {
       const host = _connectHostFromRemote(task.remoteHost);
@@ -3966,7 +4051,8 @@ function _refreshServerDots() {
 // time-throttled inside (background-monitor path).
 let _selfHealRan = false;
 let _selfHealLastTs = 0;
-export async function _selfHealStaleTasks(opts = {}) {
+let _selfHealInFlight = null;
+async function _selfHealStaleTasksImpl(opts = {}) {
   // Open-path call: one-shot per page load.
   if (opts.oneShot) {
     if (_selfHealRan) return;
@@ -4001,7 +4087,7 @@ export async function _selfHealStaleTasks(opts = {}) {
   let flipped = 0;
   for (const t of candidates) {
     try {
-      const res = await fetch('/api/shell/exec', {
+      const res = await _fetchWithTimeout('/api/shell/exec', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ command: _tmuxCmd(t, `has-session -t ${t.sessionId}`), timeout: 5 }),
@@ -4037,6 +4123,16 @@ export async function _selfHealStaleTasks(opts = {}) {
   }
 }
 
+export function _selfHealStaleTasks(opts = {}) {
+  if (_selfHealInFlight) return _selfHealInFlight;
+  const run = _selfHealStaleTasksImpl(opts);
+  const tracked = run.finally(() => {
+    if (_selfHealInFlight === tracked) _selfHealInFlight = null;
+  });
+  _selfHealInFlight = tracked;
+  return tracked;
+}
+
 export function _startBackgroundMonitor() {
   if (_bgMonitorInterval) return;
   _bgMonitorInterval = setInterval(() => {
@@ -4048,7 +4144,7 @@ export function _startBackgroundMonitor() {
     // them back to running. Internally throttled to 8s so a manual call from
     // the open path or a fast invocation doesn't double up.
     if (_hasLiveTasks() || _isRunningTabVisible()) {
-      _selfHealStaleTasks().catch(() => {});
+      _selfHealStaleTasks().catch(() => { });
     }
   }, BG_MONITOR_INTERVAL_MS);
   if (_canBackgroundPoll()) {
@@ -4087,10 +4183,10 @@ async function _probeEndpointUntilOnline(epId, host, port) {
     try {
       // Hit the probe endpoint — it re-probes server-side and updates
       // cached_models. We consume (and discard) the SSE stream.
-      const probeRes = await fetch(`/api/model-endpoints/${epId}/probe`, { credentials: 'same-origin' }).catch(() => null);
+      const probeRes = await _fetchWithTimeout(`/api/model-endpoints/${epId}/probe`, { credentials: 'same-origin' }, 20000).catch(() => null);
       if (probeRes && probeRes.status === 404) return;
-      if (probeRes) await probeRes.text().catch(() => {});
-      const eps = await fetch('/api/model-endpoints', { credentials: 'same-origin' }).then(r => r.json()).catch(() => []);
+      if (probeRes) await probeRes.text().catch(() => { });
+      const eps = await _fetchWithTimeout('/api/model-endpoints', { credentials: 'same-origin' }).then(r => r.json()).catch(() => []);
       const ep = (eps || []).find(e => e.id === epId);
       if (ep && (ep.models || []).length) {
         if (window.modelsModule?.refreshModels) await window.modelsModule.refreshModels(false);
@@ -4113,7 +4209,7 @@ async function _pollBackgroundStatus() {
     // yet (e.g. agent-spawned downloads/serves). Without this merge,
     // _syncToServer keeps clobbering server-added tasks on every poll.
     try {
-      const stateRes = await fetch('/api/cookbook/state', { credentials: 'same-origin' });
+      const stateRes = await _fetchWithTimeout('/api/cookbook/state', { credentials: 'same-origin' });
       if (stateRes.ok) {
         const serverState = await stateRes.json();
         const serverTasks = (serverState && Array.isArray(serverState.tasks)) ? serverState.tasks : [];
@@ -4136,7 +4232,7 @@ async function _pollBackgroundStatus() {
       }
     } catch (_) { /* non-fatal */ }
 
-    const res = await fetch('/api/cookbook/tasks/status', { credentials: 'same-origin' });
+    const res = await _fetchWithTimeout('/api/cookbook/tasks/status', { credentials: 'same-origin' }, 30000);
     if (!res.ok) return;
     const data = await res.json();
     const tasks = data.tasks || [];
@@ -4205,14 +4301,14 @@ async function _pollBackgroundStatus() {
         const nextStatus = completedByOutput
           ? 'done'
           : (serveReady
-          ? 'ready'
-          : (live.status === 'completed'
-          ? 'done'
-          : (live.status === 'error'
-            ? 'error'
-            : (live.status === 'stopped'
-                ? ((depDone || downloadDone) ? 'done' : (task.type === 'download' ? 'crashed' : 'stopped'))
-                : null))));
+            ? 'ready'
+            : (live.status === 'completed'
+              ? 'done'
+              : (live.status === 'error'
+                ? 'error'
+                : (live.status === 'stopped'
+                  ? ((depDone || downloadDone) ? 'done' : (task.type === 'download' ? 'crashed' : 'stopped'))
+                  : null))));
         if (nextStatus && task.status !== nextStatus) {
           updates.status = nextStatus;
           if (nextStatus === 'done' && task.payload?._dep) completedDeps.push(task);
@@ -4293,7 +4389,7 @@ async function _pollBackgroundStatus() {
       const _cmd = localTask?.payload?._cmd || '';
       const _supportsTools = _cmd.includes('--enable-auto-tool-choice') || _isDiffusion === false && /(?:^|\s)(?:deepseek|gpt-[45o]|claude|gemini|qwen3|qwen2\.5|mixtral|llama-[34]|minimax|kimi|hermes|glm-4)/i.test(t.model);
 
-      fetch('/api/model-endpoints', { credentials: 'same-origin' })
+      _fetchWithTimeout('/api/model-endpoints', { credentials: 'same-origin' })
         .then(r => r.json())
         .then(eps => {
           const hostPort = `${host}:${port}`;
@@ -4319,7 +4415,7 @@ async function _pollBackgroundStatus() {
           _appendPinnedServeModel(fd, localTask || { name: t.model, model: t.model, payload: { repo_id: t.model, _cmd } });
           if (_isDiffusion) fd.append('model_type', 'image');
           if (_supportsTools) fd.append('supports_tools', 'true');
-          return fetch('/api/model-endpoints', { method: 'POST', credentials: 'same-origin', body: fd });
+          return _fetchWithTimeout('/api/model-endpoints', { method: 'POST', credentials: 'same-origin', body: fd });
         })
         .then(async (res) => {
           if (res && res.ok) {
@@ -4334,7 +4430,7 @@ async function _pollBackgroundStatus() {
             if (window.sessionModule?.updateModelPicker) window.sessionModule.updateModelPicker();
           }
         })
-        .catch(() => {});
+        .catch(() => { });
     }
 
     if (errorTasks.length > 0) {
@@ -4402,6 +4498,7 @@ export function initRunning(shared) {
   _getPlatform = shared._getPlatform;
   _isWindows = shared._isWindows;
   _buildEnvPrefix = shared._buildEnvPrefix;
+  _psQuote = shared._psQuote;
   _loadPresets = shared._loadPresets;
   _savePresets = shared._savePresets;
   _copyText = shared._copyText;
@@ -4424,7 +4521,7 @@ export function initRunning(shared) {
   (async () => {
     try {
       await _syncFromServer();
-    } catch {}
+    } catch { }
     if (_hasLiveTasks()) _startBackgroundMonitor();
   })();
 }

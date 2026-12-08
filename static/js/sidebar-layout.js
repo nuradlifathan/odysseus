@@ -43,7 +43,7 @@ export function initSidebarLayout(Storage, opts) {
   }
 
   function _saveSidebarMode(mode) {
-    try { localStorage.setItem(SIDEBAR_MODE_KEY, mode); } catch (_) {}
+    try { localStorage.setItem(SIDEBAR_MODE_KEY, mode); } catch (_) { }
     _setSidebarModeClasses(mode);
   }
 
@@ -61,7 +61,7 @@ export function initSidebarLayout(Storage, opts) {
       return;
     }
     let mode = 'full';
-    try { mode = localStorage.getItem(SIDEBAR_MODE_KEY) || 'full'; } catch (_) {}
+    try { mode = localStorage.getItem(SIDEBAR_MODE_KEY) || 'full'; } catch (_) { }
     if (mode === 'mini') {
       sidebar.classList.add('hidden');
       if (iconRail) iconRail.classList.remove('rail-hidden');
@@ -75,12 +75,15 @@ export function initSidebarLayout(Storage, opts) {
     _setSidebarModeClasses(mode);
   }
 
+  // Phones in landscape get the desktop layout, but the icon rail is too small to use there
+  const _phoneLandscape = window.matchMedia('(pointer: coarse) and (max-height: 500px)');
+
   function _syncRailSideCore() {
     const sidebar = document.getElementById('sidebar');
     if (!iconRail) return;
     const isRight = sidebar.classList.contains('right-side');
     const sidebarHidden = sidebar.classList.contains('hidden');
-    const railHidden = iconRail.classList.contains('rail-hidden');
+    const railHidden = iconRail.classList.contains('rail-hidden') || _phoneLandscape.matches;
     const isMobileMini = iconRail.classList.contains('mobile-mini');
     iconRail.classList.toggle('right-side', isRight);
     // On mobile mini mode, JS already set inline styles — don't touch
@@ -118,6 +121,7 @@ export function initSidebarLayout(Storage, opts) {
   // Set initial reference and expose globally
   _syncRailSideFn = _syncRailSideCore;
   window.syncRailSide = syncRailSide;
+  _phoneLandscape.addEventListener('change', () => syncRailSide());
 
   // Restore sidebar side preference
   if (Storage.get(Storage.KEYS.SIDEBAR_SIDE) === 'right') {
@@ -148,13 +152,30 @@ export function initSidebarLayout(Storage, opts) {
   // Hamburger cycles: full sidebar → mini → off → full
   let _userToggledSidebar = false;
   let _wasAutoCollapsed = false;
+  let _wasMobileViewport = window.innerWidth < 768;
+
+  function _restoreDesktopSidebarSide() {
+    const sidebar = document.getElementById('sidebar');
+    if (!sidebar) return;
+    const wantRight = Storage.get(Storage.KEYS.SIDEBAR_SIDE) === 'right';
+    const changed = sidebar.classList.contains('right-side') !== wantRight;
+    sidebar.classList.toggle('right-side', wantRight);
+    if (iconRail) {
+      iconRail.classList.remove('mobile-mini');
+      iconRail.style.cssText = '';
+    }
+    if (changed && documentModule && documentModule.swapSide) {
+      try { documentModule.swapSide(); } catch (_) { }
+    }
+    syncRailSide();
+  }
 
   // Deliberate "open the sidebar" used by the mobile swipe gesture (wired at
   // module scope). It MUST set _userToggledSidebar so the auto-collapse
   // MutationObserver doesn't immediately re-hide it (the swipe was opening it,
   // then checkSidebarAutoCollapse re-added .hidden because this flag was unset
   // — looked like nothing happened). Mirrors the hamburger's mobile-open path.
-  window._odyOpenSidebar = function(side) {
+  window._odyOpenSidebar = function (side) {
     const sidebar = document.getElementById('sidebar');
     if (!sidebar) return;
     // On mobile, never open the sidebar while Compare is running — the panes
@@ -169,8 +190,12 @@ export function initSidebarLayout(Storage, opts) {
       const wantRight = side === 'right';
       if (sidebar.classList.contains('right-side') !== wantRight) {
         sidebar.classList.toggle('right-side', wantRight);
-        try { Storage.set(Storage.KEYS.SIDEBAR_SIDE, side); } catch (_) {}
-        if (documentModule && documentModule.swapSide) { try { documentModule.swapSide(); } catch (_) {} }
+        // Swipe-selected sides are temporary on compact/mobile layouts. Do
+        // not overwrite the user's desktop sidebar preference.
+        if (window.innerWidth >= 768) {
+          try { Storage.set(Storage.KEYS.SIDEBAR_SIDE, side); } catch (_) { }
+        }
+        if (documentModule && documentModule.swapSide) { try { documentModule.swapSide(); } catch (_) { } }
       }
     }
     const backdrop = document.getElementById('sidebar-backdrop');
@@ -203,11 +228,11 @@ export function initSidebarLayout(Storage, opts) {
           // (Not persisted — keeps the desktop side preference untouched.)
           if (!sidebar.classList.contains('right-side')) {
             sidebar.classList.add('right-side');
-            if (documentModule && documentModule.swapSide) { try { documentModule.swapSide(); } catch (_) {} }
+            if (documentModule && documentModule.swapSide) { try { documentModule.swapSide(); } catch (_) { } }
           }
           // Opening sidebar — blur keyboard first, then open after layout settles
           if (document.activeElement && document.activeElement !== document.body
-              && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')) {
+            && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')) {
             document.activeElement.blur();
             // Wait for keyboard dismiss to settle, then open
             setTimeout(() => {
@@ -265,6 +290,10 @@ export function initSidebarLayout(Storage, opts) {
 
   function checkSidebarAutoCollapse() {
     if (_userToggledSidebar) return;
+    // Mobile uses a fixed overlay drawer.  Keyboard and orientation changes
+    // emit resize events there, but should not run the desktop width-based
+    // auto-collapse logic against an intentionally opened drawer.
+    if (window.innerWidth < 768) return;
     const sidebar = document.getElementById('sidebar');
     if (!sidebar) return;
     const isHidden = sidebar.classList.contains('hidden');
@@ -296,12 +325,23 @@ export function initSidebarLayout(Storage, opts) {
   }
 
   window.addEventListener('resize', () => {
-    _userToggledSidebar = false; // allow auto-collapse on actual resize
+    const isMobileViewport = window.innerWidth < 768;
+    if (_wasMobileViewport && !isMobileViewport) _restoreDesktopSidebarSide();
+    _wasMobileViewport = isMobileViewport;
+    if (!isMobileViewport) _userToggledSidebar = false; // allow auto-collapse on desktop resize
     requestAnimationFrame(checkSidebarAutoCollapse);
   });
-  // Also re-check when doc panel toggles
-  new MutationObserver(() => requestAnimationFrame(checkSidebarAutoCollapse))
-    .observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  // Re-check when the document split is opened or closed. Do not react to
+  // every body class mutation: floating tools (notably Research) add their
+  // own view class, and re-evaluating a narrow document split there caused a
+  // hide → restore → hide loop in the sidebar.
+  let _lastDocView = document.body.classList.contains('doc-view');
+  new MutationObserver(() => {
+    const docView = document.body.classList.contains('doc-view');
+    if (docView === _lastDocView) return;
+    _lastDocView = docView;
+    requestAnimationFrame(checkSidebarAutoCollapse);
+  }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 
   // Auto-collapse on initial load if window is small
   if (window.innerWidth < AUTO_COLLAPSE_WIDTH) {
@@ -354,7 +394,7 @@ export function initSidebarLayout(Storage, opts) {
 
   // Patch syncRailSide to also update backdrop
   const _origSyncRailSideCore = _syncRailSideCore;
-  _syncRailSideFn = function() { _origSyncRailSideCore(); updateMobileBackdrop(); };
+  _syncRailSideFn = function () { _origSyncRailSideCore(); updateMobileBackdrop(); };
   window.syncRailSide = syncRailSide;
 
   // Swipe sidebar toward edge to close
@@ -478,7 +518,7 @@ export function initSidebarLayout(Storage, opts) {
       // a full close (no minimized modal, no dock chips) should restore.
       const anyOpen = [...document.querySelectorAll('.modal')]
         .some(m => (!m.classList.contains('hidden') && getComputedStyle(m).display !== 'none')
-                   || m.classList.contains('modal-minimized'));
+          || m.classList.contains('modal-minimized'));
       const anyDocked = document.querySelectorAll('.minimized-dock-chip').length > 0;
       if (anyOpen || anyDocked) {
         // A tool is still minimized/docked. The user has left the "launched
@@ -552,7 +592,7 @@ function _initChatSwipeToOpenSidebar() {
     // Only in the chat / empty-chat view. Not when a document or PDF is open
     // (body.doc-view), notes is open (body.notes-view), or a tool modal is up.
     if (document.body.classList.contains('doc-view') ||
-        document.body.classList.contains('notes-view')) return;
+      document.body.classList.contains('notes-view')) return;
     // Not while Compare is running — it takes over #chat-container with its own
     // panes/scroll, and the swipe-to-open-sidebar gesture gets in the way there.
     const cc = document.getElementById('chat-container');
@@ -597,7 +637,7 @@ function _initChatSwipeToOpenSidebar() {
         window._odyOpenSidebar(side);
       } else {
         const sb = document.getElementById('sidebar');
-        if (sb) { sb.classList.remove('hidden'); try { syncRailSide(); } catch (_) {} }
+        if (sb) { sb.classList.remove('hidden'); try { syncRailSide(); } catch (_) { } }
       }
     }
   }, { passive: false, capture: true });

@@ -65,7 +65,7 @@ export function wireArrowUpRecall(composer, getUserMessages, options = {}) {
       if (localStorage.getItem('odysseusArrowRecallDebug') === '1') {
         console.debug('[arrow-recall]', ...args);
       }
-    } catch (_) {}
+    } catch (_) { }
   };
 
   composer.addEventListener('input', () => {
@@ -74,7 +74,7 @@ export function wireArrowUpRecall(composer, getUserMessages, options = {}) {
     recallIndex = -1;
     lastRecalledValue = '';
     recallHistory = [];
-    try { delete composer.dataset.odysseusRecallIndex; } catch (_) {}
+    try { delete composer.dataset.odysseusRecallIndex; } catch (_) { }
   });
 
   composer.addEventListener('keydown', (e) => {
@@ -121,9 +121,9 @@ export function wireArrowUpRecall(composer, getUserMessages, options = {}) {
         recallHistory = history;
         applyingRecall = true;
         lastRecalledValue = '';
-        try { delete composer.dataset.odysseusRecallIndex; } catch (_) {}
+        try { delete composer.dataset.odysseusRecallIndex; } catch (_) { }
         composer.value = '';
-        try { composer.selectionStart = composer.selectionEnd = 0; } catch (_) {}
+        try { composer.selectionStart = composer.selectionEnd = 0; } catch (_) { }
         if (autoResize) autoResize(composer);
         debug('handled-down-clear', { historyLength: history.length });
         setTimeout(() => { applyingRecall = false; }, 0);
@@ -134,18 +134,18 @@ export function wireArrowUpRecall(composer, getUserMessages, options = {}) {
       recallHistory = history;
       applyingRecall = true;
       lastRecalledValue = recalled;
-      try { composer.dataset.odysseusRecallIndex = String(nextIndex); } catch (_) {}
+      try { composer.dataset.odysseusRecallIndex = String(nextIndex); } catch (_) { }
       composer.value = recalled;
-      try { composer.selectionStart = composer.selectionEnd = recalled.length; } catch (_) {}
+      try { composer.selectionStart = composer.selectionEnd = recalled.length; } catch (_) { }
       if (autoResize) autoResize(composer);
       debug('handled-down', { nextIndex, recalled, historyLength: history.length });
       setTimeout(() => { applyingRecall = false; }, 0);
       return;
     }
 
-    // ArrowUp owns prompt history in the chat composer. If the current text
-    // is not already a recalled prompt, start from newest instead of letting
-    // the browser move the caret inside the textarea.
+    // ArrowUp walks older prompts. An unmatched draft already returned above,
+    // so reaching here means the composer is empty or holds a recalled prompt
+    // — the caret-navigation case is never hijacked.
     const nextIndex = currentIndex >= 0 ? Math.min(currentIndex + 1, history.length - 1) : 0;
     const recalled = history[nextIndex];
     if (!recalled) {
@@ -157,11 +157,11 @@ export function wireArrowUpRecall(composer, getUserMessages, options = {}) {
     recallHistory = history;
     applyingRecall = true;
     lastRecalledValue = recalled;
-    try { composer.dataset.odysseusRecallIndex = String(nextIndex); } catch (_) {}
+    try { composer.dataset.odysseusRecallIndex = String(nextIndex); } catch (_) { }
     composer.value = recalled;
     try {
       composer.selectionStart = composer.selectionEnd = recalled.length;
-    } catch (_) {}
+    } catch (_) { }
     if (autoResize) autoResize(composer);
     debug('handled', { nextIndex, recalled, historyLength: history.length });
     setTimeout(() => { applyingRecall = false; }, 0);
